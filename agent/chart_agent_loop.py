@@ -1,7 +1,7 @@
-"""自定义 verl AgentLoopBase：复用 verl 官方 ToolRegistry 与 ToolParser（严格模式，无回退）.
+"""自定义 verl AgentLoopBase：复用 verl 0.10.0 官方 ToolRegistry 与 ToolParser（严格模式，无回退）.
 
-本模块严格对接 verl 官方接口：
-- 通过 `verl.tools.utils.tool_registry.initialize_tools_from_config` 读取 `configs/tool_config.yaml`
+本模块严格对接 verl 0.10.0 官方接口：
+- 通过 `verl.tools.tool_registry.initialize_tools_from_config` 读取 `configs/tool_config.yaml`
 - 通过 `verl.experimental.agent_loop.tool_parser.ToolParser` 读取 `multi_turn.format`（如 hermes）
 - 若配置缺失、工具未注册或依赖不存在，直接显式报错，不做静默回退。
 """
@@ -15,36 +15,38 @@ from uuid import uuid4
 
 from verl.experimental.agent_loop.agent_loop import (
     AgentLoopBase,
+    AgentLoopMetrics,
     AgentLoopOutput,
     register,
 )
 from verl.experimental.agent_loop.tool_parser import ToolParser
-from verl.tools.utils.tool_registry import initialize_tools_from_config
+from verl.tools.tool_registry import initialize_tools_from_config
 
 
 @register("sci_chart_agent")
 class ChartAgentLoop(AgentLoopBase):
     """论文数据图迭代优化的自定义多轮 AgentLoop."""
 
-    def __init__(self, *args: Any, **kwargs: Any):
+    def __init__(self, *args: Any, tools: Any = None, **kwargs: Any):
         super().__init__(*args, **kwargs)
 
-        rollout_cfg = self.config.actor_rollout_ref.rollout
-        mt_cfg = rollout_cfg.multi_turn
-
+        mt_cfg = self.rollout_config.multi_turn
         self.max_assistant_turns: int = int(mt_cfg.max_assistant_turns)
-        self.max_response_length: int = int(rollout_cfg.response_length)
+        self.max_response_length: int = int(self.rollout_config.response_length)
 
-        # 1. 严格从 run_grpo.sh 指定的 tool_config_path 加载工具，缺失直接报错
-        tool_config_path = mt_cfg.tool_config_path
-        if not tool_config_path or not Path(tool_config_path).is_file():
-            raise FileNotFoundError(
-                f"Invalid actor_rollout_ref.rollout.multi_turn.tool_config_path: {tool_config_path!r}"
-            )
+        # 1. 优先复用 verl 注入的 ToolListWrap；否则严格从 tool_config_path 加载，缺失直接报错
+        if tools is not None and getattr(tools, "tools", None):
+            tool_list = tools.tools
+        else:
+            tool_config_path = mt_cfg.tool_config_path
+            if not tool_config_path or not Path(tool_config_path).is_file():
+                raise FileNotFoundError(
+                    f"Invalid actor_rollout_ref.rollout.multi_turn.tool_config_path: {tool_config_path!r}"
+                )
+            tool_list = initialize_tools_from_config(tool_config_path)
 
-        tool_list = initialize_tools_from_config(tool_config_path)
         if not tool_list:
-            raise ValueError(f"No tools were loaded from {tool_config_path!r}.")
+            raise ValueError("No tools were loaded for ChartAgentLoop.")
         self.tools: dict[str, Any] = {tool.name: tool for tool in tool_list}
 
         # 2. 严格按 multi_turn.format（如 hermes）加载 verl 工具调用解析器
@@ -69,13 +71,20 @@ class ChartAgentLoop(AgentLoopBase):
             add_generation_prompt=add_generation_prompt,
         )
 
-    def _encode_tool_observation(self, obs_text: str, has_image: bool) -> list[int]:
-        """把工具返回的文本（及可选图像占位符）编码成一轮 <tool_response> token_ids."""
-        if has_image:
-            body = f"<tool_response>\n{obs_text}\n<|vision_start|><|image_pad|><|vision_end|>\n</tool_response>"
-        else:
-            body = f"<tool_response>\n{obs_text}\n</tool_response>"
+    def _encode_tool_observation(self, obs_text: str, turn_images: list[Any]) -> list[int]:
+        """把工具返回的文本（及可选渲染图）编码成一轮 <tool_response> token_ids."""
+        if turn_images:
+            img_tags = "\n".join("<|vision_start|><|image_pad|><|vision_end|>" for _ in turn_images)
+            body = f"<tool_response>\n{obs_text}\n{img_tags}\n</tool_response>"
+            formatted = f"<|im_start|>user\n{body}<|im_end|>\n<|im_start|>assistant\n"
+            model_inputs = self.processor(
+                text=[formatted],
+                images=turn_images,
+                add_special_tokens=False,
+            )
+            return list(model_inputs["input_ids"][0])
 
+        body = f"<tool_response>\n{obs_text}\n</tool_response>"
         formatted = f"<|im_start|>user\n{body}<|im_end|>\n<|im_start|>assistant\n"
         return self.tokenizer.encode(formatted, add_special_tokens=False)
 
@@ -89,13 +98,14 @@ class ChartAgentLoop(AgentLoopBase):
 
         response_ids: list[int] = []
         response_mask: list[int] = []
+        response_logprobs: list[float] = []
         images: list[Any] = list(kwargs.get("images", []) or [])
 
         request_id = uuid4().hex
-        # 记录本条轨迹已创建实例的工具，结束时统一 release
         active_instances: dict[str, str] = {}
         assistant_turns = 0
         tool_calls_count = 0
+        step_versions: list[int] = []
 
         try:
             while assistant_turns < self.max_assistant_turns:
@@ -108,11 +118,19 @@ class ChartAgentLoop(AgentLoopBase):
                     sampling_params=sampling_params,
                     image_data=images if images else None,
                 )
+                step_ver = getattr(gen_out, "global_steps", None)
+                if step_ver is None:
+                    step_ver = kwargs.get("global_steps", 0)
+                step_versions.append(int(step_ver or 0))
                 turn_ids: list[int] = list(gen_out.token_ids)
 
                 # 模型自己生成的 token -> response_mask 标 1（参与梯度更新）
                 response_ids.extend(turn_ids)
                 response_mask.extend([1] * len(turn_ids))
+                if gen_out.log_probs:
+                    response_logprobs.extend(gen_out.log_probs)
+                else:
+                    response_logprobs.extend([0.0] * len(turn_ids))
 
                 if len(response_ids) >= self.max_response_length:
                     break
@@ -125,7 +143,7 @@ class ChartAgentLoop(AgentLoopBase):
 
                 # 3. 动态分发到 tool_config.yaml 中注册的对应工具执行
                 obs_texts: list[str] = []
-                turn_has_image = False
+                turn_images: list[Any] = []
                 for call in tool_calls:
                     tool_calls_count += 1
                     tool_name = call.name
@@ -155,29 +173,42 @@ class ChartAgentLoop(AgentLoopBase):
                     if tool_resp.text:
                         obs_texts.append(tool_resp.text)
                     if tool_resp.image:
-                        images.extend(tool_resp.image)
-                        turn_has_image = True
+                        turn_images.extend(tool_resp.image)
 
                 # 4. 工具返回的 token -> response_mask 标 0（环境反馈，不参与梯度更新）
-                obs_ids = self._encode_tool_observation("\n".join(obs_texts), has_image=turn_has_image)
+                obs_ids = self._encode_tool_observation("\n".join(obs_texts), turn_images=turn_images)
+                if len(response_ids) + len(obs_ids) > self.max_response_length:
+                    # 剩余长度装不下完整的多模态工具返回，直接结束轨迹，避免截断 <|image_pad|> 导致 tokens != features
+                    break
+
+                if turn_images:
+                    images.extend(turn_images)
                 response_ids.extend(obs_ids)
                 response_mask.extend([0] * len(obs_ids))
-
-                if len(response_ids) >= self.max_response_length:
-                    break
+                response_logprobs.extend([0.0] * len(obs_ids))
         finally:
-            # 清理本条轨迹创建过的所有工具实例（如临时渲染目录）
             for tool_name, inst_id in active_instances.items():
                 await self.tools[tool_name].release(inst_id)
 
         response_ids = response_ids[: self.max_response_length]
         response_mask = response_mask[: self.max_response_length]
+        response_logprobs = response_logprobs[: self.max_response_length]
+
+        min_step = min(step_versions) if step_versions else 0
+        max_step = max(step_versions) if step_versions else 0
 
         return AgentLoopOutput(
             prompt_ids=prompt_ids,
             response_ids=response_ids,
             response_mask=response_mask,
-            multi_modal_data={"image": images} if images else {},
+            response_logprobs=response_logprobs,
+            multi_modal_data={"images": images} if images else None,
             num_turns=assistant_turns,
-            metrics={"tool_calls": tool_calls_count, "num_images": len(images)},
+            metrics=AgentLoopMetrics(),
+            extra_fields={
+                "tool_calls": tool_calls_count,
+                "num_images": len(images),
+                "min_global_steps": min_step,
+                "max_global_steps": max_step,
+            },
         )

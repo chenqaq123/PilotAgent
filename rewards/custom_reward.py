@@ -25,6 +25,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -215,6 +216,18 @@ def aggregate_visual_score(judge_result: dict) -> tuple[float, float, float, flo
     return raw_visual, fidelity, clarity, aesthetics
 
 
+def _append_reward_log(record: dict) -> None:
+    """将每次打分明细追加写入 outputs/reward_history.jsonl，方便追踪训练期间 Reward 变化."""
+    log_path = Path(os.environ.get("REWARD_LOG_PATH", str(PROJECT_ROOT / "outputs" / "reward_history.jsonl")))
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"ts": round(time.time(), 3), **record}
+        with log_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def compute_score(
     data_source: str,
     solution_str: str,
@@ -232,7 +245,7 @@ def compute_score(
     code = extract_final_code(solution_str)
     has_think = _has_think_block(solution_str)
     if code is None:
-        return {
+        res = {
             "score": 0.0,
             "format_score": 0.0,
             "exec_score": 0.0,
@@ -240,6 +253,8 @@ def compute_score(
             "clarity_score": 0.0,
             "aesthetic_score": 0.0,
         }
+        _append_reward_log({"data_source": data_source, **res, "brief_reason": "no_code"})
+        return res
     format_score = 1.0 if has_think else 0.5
 
     # 2. 代码执行与渲染校验 (0.20)
@@ -258,7 +273,7 @@ def compute_score(
 
     try:
         if image_path is None:
-            return {
+            res = {
                 "score": round(0.10 * format_score, 4),
                 "format_score": format_score,
                 "exec_score": 0.0,
@@ -266,6 +281,8 @@ def compute_score(
                 "clarity_score": 0.0,
                 "aesthetic_score": 0.0,
             }
+            _append_reward_log({"data_source": data_source, **res, "brief_reason": "render_failed"})
+            return res
 
         exec_score = 1.0
 
@@ -274,7 +291,7 @@ def compute_score(
         visual_score, fidelity, clarity, aesthetics = aggregate_visual_score(judge_result)
         total_score = 0.10 * format_score + 0.20 * exec_score + 0.70 * visual_score
 
-        return {
+        res = {
             "score": round(total_score, 4),
             "format_score": round(format_score, 4),
             "exec_score": round(exec_score, 4),
@@ -282,6 +299,14 @@ def compute_score(
             "clarity_score": round(clarity, 4),
             "aesthetic_score": round(aesthetics, 4),
         }
+        _append_reward_log(
+            {
+                "data_source": data_source,
+                **res,
+                "brief_reason": str(judge_result.get("brief_reason", ""))[:200],
+            }
+        )
+        return res
     finally:
         if temp_dir_ctx is not None:
             temp_dir_ctx.cleanup()

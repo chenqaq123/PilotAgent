@@ -37,8 +37,8 @@
 # - actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu: 参考模型计算 log_prob 时的单卡 micro-batch 大小
 #
 # [4. 自定义 Reward 函数]
-# - custom_reward_function.path: 自定义打分脚本路径（规则校验 + VLM-as-a-Judge）
-# - custom_reward_function.name: 打分函数名 compute_score
+# - reward.custom_reward_function.path: 自定义打分脚本路径（规则校验 + VLM-as-a-Judge）
+# - reward.custom_reward_function.name: 打分函数名 compute_score
 #
 # [5. Trainer 配置]
 # - trainer.project_name: 项目名（用于 wandb 等实验管理归类）
@@ -57,28 +57,33 @@ set -euo pipefail
 export PYTHONPATH="${PYTHONPATH:-}:$(pwd)"
 
 # 支持通过环境变量覆盖默认模型与数据路径
-MODEL_PATH="${MODEL_PATH:-Qwen/Qwen2.5-VL-3B-Instruct}"
+MODEL_PATH="${MODEL_PATH:-/home/gugugu/my/models/Qwen3-VL-8B-Instruct}"
 TRAIN_FILE="${TRAIN_FILE:-data/processed/train.parquet}"
 VAL_FILE="${VAL_FILE:-data/processed/val.parquet}"
+
+mkdir -p outputs
 
 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=grpo \
     data.train_files="${TRAIN_FILE}" \
     data.val_files="${VAL_FILE}" \
-    data.train_batch_size=8 \
+    data.train_batch_size=16 \
     data.max_prompt_length=2048 \
-    data.max_response_length=4096 \
+    data.max_response_length=8192 \
     data.return_raw_chat=True \
     actor_rollout_ref.model.path="${MODEL_PATH}" \
+    +actor_rollout_ref.model.override_config.attn_implementation=sdpa \
+    actor_rollout_ref.model.use_remove_padding=False \
     actor_rollout_ref.actor.optim.lr=1e-6 \
-    actor_rollout_ref.actor.ppo_mini_batch_size=4 \
-    actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=1 \
+    actor_rollout_ref.actor.ppo_mini_batch_size=8 \
+    actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=2 \
     actor_rollout_ref.actor.use_kl_loss=True \
     actor_rollout_ref.actor.kl_loss_coef=0.001 \
-    actor_rollout_ref.rollout.name=sglang \
+    actor_rollout_ref.rollout.name=vllm \
     actor_rollout_ref.rollout.mode=async \
     actor_rollout_ref.rollout.n=4 \
-    actor_rollout_ref.rollout.gpu_memory_utilization=0.4 \
+    actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=2 \
+    actor_rollout_ref.rollout.gpu_memory_utilization=0.45 \
     actor_rollout_ref.rollout.agent.agent_loop_config_path=configs/agent.yaml \
     actor_rollout_ref.rollout.agent.default_agent_loop=sci_chart_agent \
     actor_rollout_ref.rollout.multi_turn.enable=True \
@@ -86,14 +91,16 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.multi_turn.max_user_turns=4 \
     actor_rollout_ref.rollout.multi_turn.tool_config_path=configs/tool_config.yaml \
     actor_rollout_ref.rollout.multi_turn.format=hermes \
-    actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=1 \
-    custom_reward_function.path=rewards/custom_reward.py \
-    custom_reward_function.name=compute_score \
+    actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=2 \
+    reward.custom_reward_function.path="$(pwd)/rewards/custom_reward.py" \
+    reward.custom_reward_function.name=compute_score \
     trainer.project_name="verl_sci_chart_agent" \
-    trainer.experiment_name="qwen25vl_3b_grpo_multiturn" \
-    trainer.n_gpus_per_node=1 \
+    trainer.experiment_name="qwen3vl_8b_grpo_multiturn" \
+    trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.total_epochs=2 \
     trainer.logger='["console"]' \
+    trainer.default_local_dir=outputs/checkpoints \
     trainer.save_freq=10 \
-    trainer.test_freq=5
+    trainer.test_freq=5 \
+    2>&1 | tee outputs/train.log

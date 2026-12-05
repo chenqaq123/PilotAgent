@@ -42,13 +42,15 @@ except ImportError:
             self.tool_schema = tool_schema
 
 
-def _load_pil_image(image_path: str) -> Any:
-    """尽量返回 PIL.Image（verl 多模态 rollout 期望的图像对象）；无 PIL 时回退为路径字符串."""
+def _load_pil_image(image_path: str, max_side: int = 1024) -> Any:
+    """返回缩放后的 PIL.Image（防止超高分辨率吃爆上下文 token）；无 PIL 时回退为路径字符串."""
     try:
         from PIL import Image  # type: ignore
 
         with Image.open(image_path) as img:
-            return img.convert("RGB")
+            rgb = img.convert("RGB")
+            rgb.thumbnail((max_side, max_side))
+            return rgb
     except ImportError:
         return image_path
 
