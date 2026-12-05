@@ -1,0 +1,8 @@
+# 自定义 AgentLoopBase 注册配置
+# 若想在 verl 中启用我们手写的 ChartAgentLoop（替代内置默认循环），
+# 可在 scripts/run_grpo.sh 中加入：
+#   actor_rollout_ref.rollout.agent.agent_loop_config_path=configs/agent.yaml
+# 并在数据 extra_info 中指定 agent_name: "sci_chart_agent"
+
+- name: sci_chart_agent
+  _target_: agent.chart_agent_loop.ChartAgentLoop

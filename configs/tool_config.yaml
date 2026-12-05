@@ -1,0 +1,21 @@
+# verl 多轮 Agentic Rollout 工具注册配置 (Step 4)
+# 在 scripts/run_grpo.sh 中通过以下参数加载：
+#   actor_rollout_ref.rollout.multi_turn.tool_config_path=configs/tool_config.yaml
+
+tools:
+  - class_name: "tools.verl_render_tool.RenderCodeTool"
+    config:
+      type: native
+      timeout: 15
+    tool_schema:
+      type: "function"
+      function:
+        name: "render_code"
+        description: "Execute Python plotting code (matplotlib/seaborn/numpy) in a headless sandbox and return the rendered PNG figure or any execution error."
+        parameters:
+          type: "object"
+          properties:
+            code:
+              type: "string"
+              description: "Complete, runnable Python script that generates the figure."
+          required: ["code"]
