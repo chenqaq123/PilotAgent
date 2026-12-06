@@ -57,7 +57,7 @@ set -euo pipefail
 export PYTHONPATH="${PYTHONPATH:-}:$(pwd)"
 
 # 支持通过环境变量覆盖默认模型与数据路径
-MODEL_PATH="${MODEL_PATH:-/home/gugugu/my/models/Qwen3-VL-8B-Instruct}"
+MODEL_PATH="${MODEL_PATH:-/home/gugugu/my/models/Qwen3-VL-8B-Thinking}"
 TRAIN_FILE="${TRAIN_FILE:-data/processed/train.parquet}"
 VAL_FILE="${VAL_FILE:-data/processed/val.parquet}"
 
@@ -95,12 +95,12 @@ python3 -m verl.trainer.main_ppo \
     reward.custom_reward_function.path="$(pwd)/rewards/custom_reward.py" \
     reward.custom_reward_function.name=compute_score \
     trainer.project_name="verl_sci_chart_agent" \
-    trainer.experiment_name="qwen3vl_8b_grpo_multiturn" \
+    trainer.experiment_name="qwen3vl_8b_thinking_origin_grpo" \
     trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
-    trainer.total_epochs=2 \
+    trainer.total_epochs=1 \
     trainer.logger='["console"]' \
     trainer.default_local_dir=outputs/checkpoints \
-    trainer.save_freq=10 \
-    trainer.test_freq=5 \
+    trainer.save_freq=25 \
+    trainer.test_freq=25 \
     2>&1 | tee outputs/train.log

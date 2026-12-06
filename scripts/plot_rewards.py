@@ -31,9 +31,10 @@ def main() -> None:
     for col, label in [
         ("score", "Total Reward"),
         ("exec_score", "Exec Success"),
+        ("origin_rule_score", "Origin Rules"),
         ("fidelity_score", "Data Fidelity"),
-        ("clarity_score", "Layout Clarity"),
-        ("aesthetic_score", "Aesthetics"),
+        ("clarity_score", "Clarity (No Clip/Overlap)"),
+        ("aesthetic_score", "Origin Aesthetics"),
     ]:
         if col in df.columns:
             ax.plot(df[col].rolling(window, min_periods=1).mean(), label=label, linewidth=2)

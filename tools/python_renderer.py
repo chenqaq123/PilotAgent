@@ -69,6 +69,14 @@ def _build_runner_script(user_code_path: str, target_png_path: str) -> str:
             import matplotlib
             matplotlib.use("Agg", force=True)
             import matplotlib.pyplot as plt
+            # 在无微软 Times New Roman 的 Linux 服务器上，优先回退到等宽衬线体 Liberation Serif / STIXGeneral
+            plt.rcParams["font.serif"] = [
+                "Times New Roman",
+                "Liberation Serif",
+                "STIXGeneral",
+                "DejaVu Serif",
+            ]
+            plt.rcParams["mathtext.fontset"] = "stix"
             plt.show = lambda *args, **kwargs: None
         except Exception:
             plt = None
